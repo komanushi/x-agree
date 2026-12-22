@@ -180,7 +180,7 @@
     return [y - gap, breaks - 1];
   }
 
-  let renderSeq = 0;
+  let renderSeq = 0, shownH = 0;
   function render() {
     const seq = ++renderSeq;
     const performer = cleanUser($("performer").value);
@@ -209,6 +209,14 @@
       // PNG化は非同期で順不同に終わりうるので、古い描画の結果は捨てる
       if (seq !== renderSeq) return;
       const old = $("out").src;
+      // 高さを切り替えたとき(初回を含む)は、上の余白を飛ばして本体の先頭を見せる
+      if (H !== shownH) {
+        shownH = H;
+        $("out").addEventListener("load", () => {
+          const box = $("out").parentElement;
+          box.scrollTop = $("out").clientHeight * top / H;
+        }, { once: true });
+      }
       $("out").src = URL.createObjectURL(blob);
       if (old.startsWith("blob:")) URL.revokeObjectURL(old);
       $("dl").disabled = false;
