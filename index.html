@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>出演・投稿承諾書ジェネレーター</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;700&display=swap" rel="stylesheet">
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px 16px 48px;
+    font-family: "Noto Sans JP", "Hiragino Sans", "Yu Gothic", Meiryo, sans-serif;
+    background: #f3f3f1; color: #141414;
+  }
+  main { max-width: 880px; margin: 0 auto; display: grid; gap: 24px; grid-template-columns: minmax(0, 1fr) 240px; align-items: start; }
+  @media (max-width: 720px) { main { grid-template-columns: 1fr; } }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p.lead { margin: 0 0 16px; font-size: 13px; color: #5f5f5f; line-height: 1.7; }
+  code { background: #e6e6e2; padding: 1px 5px; border-radius: 4px; font-size: 12px; word-break: break-all; }
+  form { display: grid; gap: 14px; }
+  label { display: grid; gap: 6px; font-size: 13px; font-weight: 700; }
+  label span.hint { font-weight: 400; color: #5f5f5f; }
+  input, select {
+    font: inherit; font-weight: 400; font-size: 16px; padding: 10px 12px;
+    border: 1px solid #aaa; border-radius: 8px; background: #fff; color: inherit; width: 100%;
+  }
+  .at { position: relative; }
+  .at::before { content: "@"; position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: #888; }
+  .at input { padding-left: 30px; }
+  button {
+    font: inherit; font-weight: 700; font-size: 16px; padding: 13px 16px; border: 0; border-radius: 8px;
+    background: #141414; color: #fff; cursor: pointer;
+  }
+  button:disabled { opacity: .4; cursor: default; }
+  #status { font-size: 12px; color: #5f5f5f; min-height: 1.5em; margin: 0; }
+  .preview { background: #fff; border: 1px solid #ccc; border-radius: 8px; padding: 8px; max-height: 80vh; overflow: auto; }
+  .preview img { display: block; width: 100%; height: auto; }
+  canvas { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <section>
+    <h1>出演・投稿承諾書ジェネレーター</h1>
+    <p class="lead">
+      URLの <code>?user=アカウント名</code> で出演者・投稿アカウント・署名を、承諾日には今日の日付を自動で入れます。
+      投稿アカウントが別なら <code>&amp;poster=</code>、日付を指定するなら <code>&amp;date=2027-01-05</code>、
+      高さは <code>&amp;h=3840</code> か <code>&amp;h=7680</code>。画像はこの端末内で作られ、どこにも送信されません。
+    </p>
+    <form id="f" autocomplete="off">
+      <label>出演者(アカウント名)
+        <div class="at"><input id="performer" maxlength="15" inputmode="latin" spellcheck="false"></div>
+      </label>
+      <label>投稿アカウント <span class="hint">空欄なら出演者と同じ</span>
+        <div class="at"><input id="poster" maxlength="15" inputmode="latin" spellcheck="false"></div>
+      </label>
+      <label>承諾日
+        <input id="date" type="date">
+      </label>
+      <label>画像の高さ
+        <select id="height">
+          <option value="7680">720 × 7680(上下に余白)</option>
+          <option value="3840">720 × 3840(余白なし)</option>
+        </select>
+      </label>
+      <button id="dl" type="button" disabled>PNGを保存</button>
+      <p id="status"></p>
+    </form>
+  </section>
+  <aside class="preview"><img id="out" alt="承諾書のプレビュー"></aside>
+</main>
+<canvas id="c"></canvas>
+
+<script>
+(() => {
+  const W = 720, BODY_H = 3840, M = 50, BOTTOM = 190;
+  const INK = "#141414", SUB = "#5f5f5f", LINE = "#aaaaaa";
+  const FAMILY = '"Noto Sans JP", "Hiragino Sans", "Yu Gothic", Meiryo, sans-serif';
+  const ASC = 1.16; // 文字の上端からベースラインまで(フォントサイズ比)
+
+  const ITEMS = [
+    [["本コンテンツへの出演", "(撮影・収録)に、", "自らの意思で同意しました。"],
+     "I consented to being included in this content."],
+    [["本コンテンツが上記の", "投稿アカウントからXに", "アップロード・公開される", "ことに同意します。"],
+     "I consent to this content being uploaded to X by the posting account above."],
+    [["本コンテンツの", "撮影・制作時点で、", "満18歳以上でした。"],
+     "I was at least 18 years old when this content was created."],
+  ];
+  const INTRO = ["出演者は、この投稿に含まれる", "コンテンツについて、", "次のとおり承諾し、確認します。"];
+
+  const $ = (id) => document.getElementById(id);
+  const canvas = $("c"), ctx = canvas.getContext("2d");
+
+  // Xのアカウント名に使える文字(英数字と_、15文字まで)だけ残す
+  const cleanUser = (s) => (s || "").replace(/^@+/, "").replace(/[^A-Za-z0-9_]/g, "").slice(0, 15);
+  const today = () => {
+    const d = new Date(), p = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  };
+  const validDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s || "") && !isNaN(Date.parse(s));
+
+  const font = (size, bold) => `${bold ? 700 : 400} ${size}px ${FAMILY}`;
+
+  function text(s, x, y, size, opt = {}) {
+    ctx.font = font(size, opt.bold);
+    ctx.fillStyle = opt.color || INK;
+    ctx.textAlign = opt.align || "left";
+    ctx.textBaseline = "alphabetic";
+    ctx.fillText(s, x, y + size * ASC);
+  }
+  // 幅に収まるまで文字サイズを下げて描く
+  function fitText(s, x, y, size, maxW, opt = {}) {
+    let sz = size;
+    ctx.font = font(sz, opt.bold);
+    while (sz > 20 && ctx.measureText(s).width > maxW) { sz -= 2; ctx.font = font(sz, opt.bold); }
+    text(s, x, y + (size - sz) * ASC, sz, opt);
+  }
+  function hline(y, color, width) {
+    ctx.strokeStyle = color; ctx.lineWidth = width;
+    ctx.beginPath(); ctx.moveTo(M, y); ctx.lineTo(W - M, y); ctx.stroke();
+  }
+  function wrapEn(s, size, maxW) {
+    ctx.font = font(size);
+    const lines = []; let cur = "";
+    for (const w of s.split(" ")) {
+      const t = (cur + " " + w).trim();
+      if (ctx.measureText(t).width > maxW && cur) { lines.push(cur); cur = w; } else cur = t;
+    }
+    if (cur) lines.push(cur);
+    return lines;
+  }
+
+  // top を原点に承諾書本体を描き、[最終y, 区切り数] を返す
+  function layout(v, top, gap) {
+    let y = top + 130, breaks = 0;
+    text("出演・投稿承諾書", W / 2, y, 72, { bold: true, align: "center" });
+    y += 108;
+    text("Consent and Age Confirmation", W / 2, y, 32, { color: SUB, align: "center" });
+    y += 70 + gap / 2;
+    hline(y, INK, 3);
+    y += 50 + gap; breaks += 1.5;
+
+    const field = (label, en, value, prefix) => {
+      text(label, M, y, 40, { bold: true });
+      y += 58;
+      text(en, M, y, 26, { color: SUB });
+      y += 70;
+      if (value) fitText(prefix + value, M + 6, y, 60, W - 2 * M - 12, { bold: true });
+      else if (prefix) text(prefix, M + 6, y, 60, { color: LINE });
+      y += 96;
+      hline(y, INK, 2);
+      y += 50 + gap; breaks += 1;
+    };
+
+    field("出演者(アカウント名)", "Person depicted (account)", v.performer, "@");
+    field("投稿アカウント", "Posting account", v.poster, "@");
+
+    for (const ln of INTRO) { text(ln, M, y, 40); y += 62; }
+    y += 30 + gap; breaks += 1;
+
+    ITEMS.forEach(([ja, en], i) => {
+      ctx.strokeStyle = INK; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(M + 36, y + 36, 35, 0, Math.PI * 2); ctx.stroke();
+      ctx.font = font(42, true); ctx.fillStyle = INK; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText(String(i + 1), M + 36, y + 38);
+      y += 96;
+      for (const ln of ja) { text(ln, M, y, 46); y += 70; }
+      y += 10;
+      for (const ln of wrapEn(en, 28, W - 2 * M)) { text(ln, M, y, 28, { color: SUB }); y += 42; }
+      y += 40 + gap; breaks += 1;
+    });
+
+    hline(y, LINE, 2);
+    y += 50 + gap; breaks += 1;
+    field("承諾日", "Date of consent", v.date, "");
+    field("出演者 署名(アカウント名)", "Signed (account)", v.performer, "@");
+    return [y - gap, breaks - 1];
+  }
+
+  let renderSeq = 0;
+  function render() {
+    const seq = ++renderSeq;
+    const performer = cleanUser($("performer").value);
+    const v = {
+      performer,
+      poster: cleanUser($("poster").value) || performer,
+      date: validDate($("date").value) ? $("date").value : "",
+    };
+    const H = $("height").value === "3840" ? 3840 : 7680;
+    const top = (H - BODY_H) / 2;
+    canvas.width = W; canvas.height = H;
+
+    // 1回目で自然な高さを測り、余った分を区切りに均等配分して描き直す
+    const [y0, n] = layout(v, top, 0);
+    const gap = Math.max(0, (top + BODY_H - BOTTOM - y0) / n);
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 4; ctx.strokeRect(22, top + 22, W - 44, BODY_H - 44);
+    ctx.lineWidth = 1; ctx.strokeRect(31.5, top + 31.5, W - 63, BODY_H - 63);
+    layout(v, top, gap);
+    text("本書は出演者本人の意思に基づき作成したものです。", W / 2, top + BODY_H - 130, 24, { color: SUB, align: "center" });
+    text("Given voluntarily by the person depicted.", W / 2, top + BODY_H - 92, 24, { color: SUB, align: "center" });
+
+    const name = `consent_${v.performer || "blank"}_${v.date || "nodate"}.png`;
+    canvas.toBlob((blob) => {
+      // PNG化は非同期で順不同に終わりうるので、古い描画の結果は捨てる
+      if (seq !== renderSeq) return;
+      const old = $("out").src;
+      $("out").src = URL.createObjectURL(blob);
+      if (old.startsWith("blob:")) URL.revokeObjectURL(old);
+      $("dl").disabled = false;
+      $("dl").onclick = () => {
+        const a = document.createElement("a");
+        a.href = $("out").src; a.download = name; a.click();
+      };
+      $("status").textContent = `${W} × ${H}px ・ ${name}`;
+    }, "image/png");
+  }
+
+  // クエリパラメータから初期値を入れる
+  const q = new URLSearchParams(location.search);
+  $("performer").value = cleanUser(q.get("user") || q.get("performer"));
+  $("poster").value = cleanUser(q.get("poster"));
+  $("date").value = validDate(q.get("date")) ? q.get("date") : today();
+  if (q.get("h") === "3840") $("height").value = "3840";
+
+  for (const id of ["performer", "poster"]) {
+    $(id).addEventListener("input", (e) => { e.target.value = cleanUser(e.target.value); render(); });
+  }
+  $("date").addEventListener("input", render);
+  $("height").addEventListener("change", render);
+
+  // Webフォントの読み込みを待ってから描く(失敗しても端末のフォントで描く)
+  const sample = "出演・投稿承諾書" + INTRO.join("") + ITEMS.map((i) => i[0].join("")).join("") + "者署名日本基作成"
+    + "@_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+  const fonts = document.fonts
+    ? Promise.all([document.fonts.load(font(40, false), sample), document.fonts.load(font(40, true), sample)])
+    : Promise.resolve();
+  Promise.race([fonts, new Promise((r) => setTimeout(r, 4000))]).catch(() => {}).then(render);
+})();
+</script>
+</body>
+</html>
